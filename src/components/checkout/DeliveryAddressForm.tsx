@@ -3,7 +3,8 @@ import toast from 'react-hot-toast'
 import { maskCep, onlyDigits } from '@/utils/mask'
 import { formatCurrency, formatIsoDate, getTodayIso, shiftIsoDate } from '@/utils/format'
 import { filterTimesByClosures, type DeliveryClosureRule } from '@/utils/deliveryClosures'
-import { DELIVERY_TIME_OPTIONS, PERSONAL_MESSAGE_MAX } from '@/hooks/useCheckout'
+import { PERSONAL_MESSAGE_MAX } from '@/hooks/useCheckout'
+import { DEFAULT_DELIVERY_TIMES } from '@/utils/deliveryTimes'
 import type { AddressFormData, DeliveryFormData } from '@/hooks/useCheckout'
 import { groupZonesByMunicipality } from '@/hooks/useDeliveryZones'
 import { matchDeliveryZones } from '@/utils/deliveryZones'
@@ -33,6 +34,8 @@ interface DeliveryAddressFormProps {
    */
   closureRules?: DeliveryClosureRule[]
   closuresLoading?: boolean
+  /** Horários de entrega de dias normais (configurados no admin). */
+  timeOptions?: string[]
 }
 
 /** Quantos dias à frente o cliente pode agendar a entrega. */
@@ -42,40 +45,53 @@ const inputClasses =
   'w-full rounded-lg border border-blush/60 px-3.5 py-2.5 font-body text-sm text-texto focus:outline-none focus:ring-2 focus:ring-rosa/40 focus:border-rosa'
 const labelClasses = 'block font-subtitle text-sm text-texto/80 mb-1.5'
 
-const DELIVERY_CUTOFF_HOUR = 18 // entregas até 18h
-const ADVANCE_HOURS = 3        // mínimo de antecedência
+const ADVANCE_HOURS = 3 // mínimo de antecedência
 
-/** Data mínima e horários disponíveis considerando a regra de 3h + corte às 18h. */
-function getDeliveryConstraints() {
+function toMinutes(time: string): number {
+  const [h, m] = time.split(':').map(Number)
+  return h * 60 + m
+}
+
+/** "15h" ou "15h30": até que horas do dia ainda dá para pedir para entrega no mesmo dia. */
+function formatSameDayCutoff(lastTime: string): string {
+  const minutes = Math.max(0, toMinutes(lastTime) - ADVANCE_HOURS * 60)
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}`
+}
+
+/** Data mínima considerando a antecedência de 3h e o último horário de entrega do dia. */
+function getDeliveryConstraints(times: string[]) {
   const now = new Date()
   const todayIso = getTodayIso()
+  const lastTime = times[times.length - 1] ?? '18:00'
 
   // Horário mais cedo que consegue entregar hoje
   const earliest = new Date(now.getTime() + ADVANCE_HOURS * 60 * 60 * 1000)
   const earliestH = earliest.getHours()
   const earliestM = earliest.getMinutes()
 
-  // Se o horário mais cedo já passa das 18h, só pode amanhã
-  const sameDayPossible =
-    earliestH < DELIVERY_CUTOFF_HOUR ||
-    (earliestH === DELIVERY_CUTOFF_HOUR && earliestM === 0)
+  // Se o horário mais cedo já passa do último horário, só pode amanhã
+  const sameDayPossible = earliestH * 60 + earliestM <= toMinutes(lastTime)
 
   let minDate = todayIso
   if (!sameDayPossible) {
-    const tomorrow = new Date(now)
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    minDate = tomorrow.toISOString().split('T')[0]
+    minDate = shiftIsoDate(todayIso, 1)
   }
 
-  return { todayIso, minDate, earliestH, earliestM, sameDayPossible }
+  return { todayIso, minDate, earliestH, earliestM, sameDayPossible, lastTime }
 }
 
-function getAvailableTimeOptions(selectedDate: string, rules: DeliveryClosureRule[] = []): string[] {
-  const { todayIso, earliestH, earliestM } = getDeliveryConstraints()
+function getAvailableTimeOptions(
+  selectedDate: string,
+  rules: DeliveryClosureRule[] = [],
+  times: string[] = DEFAULT_DELIVERY_TIMES,
+): string[] {
+  const { todayIso, earliestH, earliestM } = getDeliveryConstraints(times)
   const byAdvance =
     selectedDate !== todayIso
-      ? DELIVERY_TIME_OPTIONS
-      : DELIVERY_TIME_OPTIONS.filter((t) => {
+      ? times
+      : times.filter((t) => {
           const [h, m] = t.split(':').map(Number)
           return h > earliestH || (h === earliestH && m >= earliestM)
         })
@@ -88,19 +104,23 @@ interface DateOption {
 }
 
 /** Dias que o cliente pode escolher: sem domingos e sem datas fechadas. */
-function getAvailableDateOptions(minDate: string, rules: DeliveryClosureRule[]): DateOption[] {
+function getAvailableDateOptions(
+  minDate: string,
+  rules: DeliveryClosureRule[],
+  allTimes: string[],
+): DateOption[] {
   const options: DateOption[] = []
   for (let i = 0; i < BOOKING_WINDOW_DAYS; i++) {
     const iso = shiftIsoDate(minDate, i)
     const [y, m, d] = iso.split('-').map(Number)
     if (new Date(y, m - 1, d).getDay() === 0) continue // não entregamos aos domingos
 
-    const times = getAvailableTimeOptions(iso, rules)
+    const times = getAvailableTimeOptions(iso, rules, allTimes)
     if (times.length === 0) continue // fechado (ou sem horário restante hoje)
 
     const weekday = formatIsoDate(iso, 'EEEE, dd/MM')
     let label = weekday.charAt(0).toUpperCase() + weekday.slice(1)
-    if (times.length < DELIVERY_TIME_OPTIONS.length && rules.some((r) => r.date === iso)) {
+    if (times.length < allTimes.length && rules.some((r) => r.date === iso)) {
       label += ` (entregas até ${times[times.length - 1]})`
     }
     options.push({ iso, label })
@@ -118,6 +138,7 @@ export function DeliveryAddressForm({
   zoneRequired = true,
   closureRules,
   closuresLoading,
+  timeOptions = DEFAULT_DELIVERY_TIMES,
 }: DeliveryAddressFormProps) {
   const selectedZone = zones.find((z) => z.id === delivery.zone_id) ?? null
   const messageLength = delivery.personal_message.length
@@ -147,11 +168,11 @@ export function DeliveryAddressForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectableKey, match.autoZoneId, zonesLoading])
   const [lookingUpCep, setLookingUpCep] = useState(false)
-  const { minDate, sameDayPossible } = getDeliveryConstraints()
-  const availableTimes = getAvailableTimeOptions(delivery.date, closureRules ?? [])
+  const { minDate, sameDayPossible, todayIso, lastTime } = getDeliveryConstraints(timeOptions)
+  const availableTimes = getAvailableTimeOptions(delivery.date, closureRules ?? [], timeOptions)
   const dateOptions = useMemo(
-    () => (closureRules ? getAvailableDateOptions(minDate, closureRules) : []),
-    [closureRules, minDate],
+    () => (closureRules ? getAvailableDateOptions(minDate, closureRules, timeOptions) : []),
+    [closureRules, minDate, timeOptions],
   )
 
   function handleAddressChange(e: ChangeEvent<HTMLInputElement>) {
@@ -414,7 +435,7 @@ export function DeliveryAddressForm({
           )}
           {!sameDayPossible && (
             <p className="text-[11px] text-texto/50 mt-1">
-              Pedidos após as 15h são entregues no próximo dia útil.
+              Pedidos após as {formatSameDayCutoff(lastTime)} são entregues no próximo dia útil.
             </p>
           )}
         </div>
@@ -438,7 +459,7 @@ export function DeliveryAddressForm({
               </option>
             ))}
           </select>
-          {delivery.date === getDeliveryConstraints().todayIso && availableTimes.length === 0 && (
+          {delivery.date === todayIso && availableTimes.length === 0 && (
             <p className="text-[11px] text-red-500 mt-1">
               Nenhum horário disponível para hoje. Selecione outro dia.
             </p>
