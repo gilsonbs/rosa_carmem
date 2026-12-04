@@ -1,13 +1,3 @@
-const mercadopagoPublicKey = import.meta.env.VITE_MERCADOPAGO_PUBLIC_KEY
-
-if (!mercadopagoPublicKey) {
-  throw new Error(
-    'Missing Mercado Pago environment variable. Check VITE_MERCADOPAGO_PUBLIC_KEY in your .env file.',
-  )
-}
-
-export const MERCADOPAGO_PUBLIC_KEY = mercadopagoPublicKey
-
 export interface CartItemInput {
   product_id: string
   quantity: number

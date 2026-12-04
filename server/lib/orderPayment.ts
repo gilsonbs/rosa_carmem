@@ -1,23 +1,25 @@
 import { supabaseAdmin } from './supabase'
 import { decrementStock } from './stock'
 import { logger } from './logger'
+import { notifyNewOrder } from './notify'
 
 /**
- * Confirma o pagamento de um pedido de forma idempotente.
+ * Marca um pedido como pago. É o único lugar que faz a transição para
+ * "approved", tanto no pagamento direto pelo Brick (cartão aprovado na hora,
+ * server/routes/checkout.ts) quanto na confirmação via webhook (Pix e
+ * Checkout Pro, server/routes/webhook.ts).
  *
- * Pode ser chamada pelo webhook, pelo process-payment (cartão aprovado na
- * hora) e pela consulta de status do Pix — quem chegar primeiro confirma e
- * baixa o estoque; as demais não fazem nada. A idempotência vem do UPDATE
- * condicional (`payment_status <> 'approved'`), que é atômico no banco.
- *
- * Retorna true se ESTA chamada foi a que confirmou o pedido.
+ * A atualização é condicional (`payment_status <> 'approved'`): se o checkout
+ * e o webhook chegarem ao mesmo tempo, só um deles "ganha" a transição — e só
+ * esse baixa o estoque e avisa a loja no Telegram. Retorna true quando foi este
+ * chamado que confirmou o pedido.
  */
-export async function confirmOrderPayment(
+export async function markOrderPaid(
   orderId: string,
   paymentId: string,
   amount?: number,
 ): Promise<boolean> {
-  const { data: confirmed, error } = await supabaseAdmin
+  const { data: updated, error } = await supabaseAdmin
     .from('orders')
     .update({
       payment_status: 'approved',
@@ -31,18 +33,23 @@ export async function confirmOrderPayment(
 
   if (error) throw error
 
-  if (!confirmed || confirmed.length === 0) {
-    logger.ignored('order already confirmed', { order_id: orderId, payment_id: paymentId })
+  const order = updated?.[0]
+  if (!order) {
+    logger.ignored('order already approved', { order_id: orderId, payment_id: paymentId })
     return false
   }
 
-  const order = confirmed[0]
   logger.orderUpdated(order.id, order.product_id)
+  await applyPaidOrderSideEffects(order.id, order.product_id)
+  return true
+}
 
+/** Baixa de estoque + aviso no Telegram para um pedido recém-pago. */
+export async function applyPaidOrderSideEffects(orderId: string, productId: string): Promise<void> {
   const { data: orderItems } = await supabaseAdmin
     .from('order_items')
     .select('product_id, quantity')
-    .eq('order_id', order.id)
+    .eq('order_id', orderId)
 
   if (orderItems && orderItems.length > 0) {
     for (const oi of orderItems) {
@@ -52,11 +59,12 @@ export async function confirmOrderPayment(
       }
     }
   } else {
-    const stockResult = await decrementStock(order.product_id, supabaseAdmin)
+    // Fallback para pedidos antigos sem order_items
+    const stockResult = await decrementStock(productId, supabaseAdmin)
     if (!stockResult.success) {
       logger.error('stock decrement', new Error(stockResult.error ?? 'erro desconhecido'))
     }
   }
 
-  return true
+  await notifyNewOrder(orderId)
 }

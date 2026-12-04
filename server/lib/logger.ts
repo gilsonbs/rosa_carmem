@@ -22,6 +22,9 @@ export const logger = {
   orderUpdated(orderId: string, product: string) {
     line('ORDER UPDATED', { order_id: orderId, product })
   },
+  notifySent(orderId: string) {
+    line('TELEGRAM SENT', { order_id: orderId })
+  },
   stockDecremented(productId: string, itemsUpdated: number) {
     line('STOCK DECREMENTED', { product_id: productId, 'items updated': itemsUpdated })
   },

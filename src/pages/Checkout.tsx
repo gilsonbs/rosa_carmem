@@ -7,7 +7,7 @@ import { CustomerForm } from '@/components/checkout/CustomerForm'
 import { DeliveryAddressForm } from '@/components/checkout/DeliveryAddressForm'
 import { ReviewStep } from '@/components/checkout/ReviewStep'
 import { OrderSummary } from '@/components/checkout/OrderSummary'
-import { PaymentBrick } from '@/components/checkout/PaymentBrick'
+import { MercadoPagoPayment } from '@/components/checkout/MercadoPagoPayment'
 import { Button } from '@/components/ui/Button'
 import { useDeliveryZones } from '@/hooks/useDeliveryZones'
 
@@ -38,12 +38,11 @@ export function Checkout() {
         <div className="max-w-[600px] mx-auto">
           <h1 className="font-title text-3xl text-texto text-center mb-2">Pagamento</h1>
           <p className="text-center text-texto/60 font-body mb-8">
-            Escolha a forma de pagamento e finalize seu pedido.
+            Você será levado ao Mercado Pago para pagar com cartão ou Pix.
           </p>
           <div className="bg-white/60 rounded-2xl p-6 md:p-8">
-            <PaymentBrick
-              orderId={checkout.orderId}
-              email={checkout.customer.email.trim()}
+            <MercadoPagoPayment
+              initPoint={checkout.initPoint}
               amount={checkout.paymentAmount ?? totalPrice + (selectedZone?.fee ?? 0)}
             />
           </div>
