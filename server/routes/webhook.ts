@@ -3,6 +3,7 @@ import { WebhookSignatureValidator } from 'mercadopago'
 import { supabaseAdmin } from '../lib/supabase'
 import { orderClient, paymentClient } from '../lib/mercadopago'
 import { decrementStock } from '../lib/stock'
+import { confirmOrderPayment } from '../lib/orderPayment'
 // restoreStock importado somente se necessário no futuro
 import { logger } from '../lib/logger'
 
@@ -145,11 +146,15 @@ webhookRouter.post('/mercadopago', async (req, res) => {
 
     const paymentIdStr = info.providerPaymentId
 
-    // e) Idempotência: se este payment_id já gerou um pedido, ignora.
+    // e) Idempotência: se este payment_id já confirmou um pedido, ignora.
+    // (Não basta existir o payment_id: o process-payment grava o id assim
+    // que o pagamento é criado, ainda pendente — o que NÃO pode bloquear a
+    // confirmação quando o webhook de "approved" chegar.)
     const { data: existingByPaymentId } = await supabaseAdmin
       .from('orders')
       .select('id')
       .eq('mercadopago_payment_id', paymentIdStr)
+      .eq('payment_status', 'approved')
       .maybeSingle()
 
     if (existingByPaymentId) {
@@ -179,23 +184,12 @@ webhookRouter.post('/mercadopago', async (req, res) => {
     if (order) {
       // Caminho normal: a order já foi criada (pending) na criação da
       // preferência (server/routes/checkout.ts). Aqui só confirmamos o
-      // pagamento nela — evita duplicar a mesma compra em duas linhas.
-      // O histórico dessa mudança de status é gravado automaticamente pelo
-      // trigger `trigger_order_status_change` (database/triggers.sql), não
-      // precisamos inserir manualmente aqui.
-      const { error: updateError } = await supabaseAdmin
-        .from('orders')
-        .update({
-          payment_status: 'approved',
-          order_status: 'confirmed',
-          mercadopago_payment_id: paymentIdStr,
-          ...(info.amount != null ? { amount: info.amount } : {}),
-        })
-        .eq('id', order.id)
-
-      if (updateError) throw updateError
-
-      logger.orderUpdated(order.id, order.product_id)
+      // pagamento nela (idempotente, baixa o estoque uma única vez). O
+      // histórico de status é gravado pelo trigger
+      // `trigger_order_status_change` (database/triggers.sql).
+      await confirmOrderPayment(order.id, paymentIdStr, info.amount)
+      res.sendStatus(200)
+      return
     } else {
       // f.1) Fallback: nenhuma order pendente encontrada (ex.: preferência
       // criada fora do fluxo padrão). Cria a partir da metadata do pagamento.
