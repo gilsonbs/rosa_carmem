@@ -1,7 +1,7 @@
 import { supabaseAdmin } from './supabase'
 import { decrementStock } from './stock'
 import { logger } from './logger'
-import { notifyNewOrder } from './whatsapp'
+import { notifyNewOrder } from './notify'
 
 /**
  * Marca um pedido como pago. É o único lugar que faz a transição para
@@ -11,7 +11,7 @@ import { notifyNewOrder } from './whatsapp'
  *
  * A atualização é condicional (`payment_status <> 'approved'`): se o checkout
  * e o webhook chegarem ao mesmo tempo, só um deles "ganha" a transição — e só
- * esse baixa o estoque e envia o WhatsApp. Retorna true quando foi este
+ * esse baixa o estoque e avisa a loja no Telegram. Retorna true quando foi este
  * chamado que confirmou o pedido.
  */
 export async function markOrderPaid(
@@ -44,7 +44,7 @@ export async function markOrderPaid(
   return true
 }
 
-/** Baixa de estoque + aviso no WhatsApp para um pedido recém-pago. */
+/** Baixa de estoque + aviso no Telegram para um pedido recém-pago. */
 export async function applyPaidOrderSideEffects(orderId: string, productId: string): Promise<void> {
   const { data: orderItems } = await supabaseAdmin
     .from('order_items')

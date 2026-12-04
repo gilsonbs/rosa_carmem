@@ -315,8 +315,8 @@ checkoutRouter.post('/process-payment', async (req, res) => {
     const paymentIdStr = payment.id ? String(payment.id) : null
 
     if (payment.status === 'approved' && paymentIdStr) {
-      // Cartão aprovado na hora: confirma o pedido, baixa estoque e avisa no
-      // WhatsApp. Se o webhook chegar depois, markOrderPaid não repete nada.
+      // Cartão aprovado na hora: confirma o pedido, baixa estoque e avisa a
+      // loja no Telegram. Se o webhook chegar depois, markOrderPaid não repete nada.
       try {
         await markOrderPaid(order_id, paymentIdStr, payment.transaction_amount ?? undefined)
       } catch (markError) {

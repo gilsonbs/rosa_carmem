@@ -173,7 +173,7 @@ webhookRouter.post('/mercadopago', async (req, res) => {
       // Caminho normal: a order já foi criada (pending) no checkout. Aqui só
       // confirmamos o pagamento. markOrderPaid é idempotente: se o checkout
       // (cartão aprovado na hora) ou outra notificação já confirmou, não faz
-      // nada — então não baixa estoque nem avisa no WhatsApp duas vezes.
+      // nada — então não baixa estoque nem avisa a loja duas vezes.
       // O histórico da mudança de status é gravado pelo trigger
       // `trigger_order_status_change` (database/triggers.sql).
       await markOrderPaid(order.id, paymentIdStr, info.amount)
@@ -231,7 +231,7 @@ webhookRouter.post('/mercadopago', async (req, res) => {
 
     if (historyError) throw historyError
 
-    // f.3) Baixa de estoque + aviso no WhatsApp.
+    // f.3) Baixa de estoque + aviso no Telegram.
     await applyPaidOrderSideEffects(newOrder.id, newOrder.product_id)
 
     // g) Sempre 200 para o Mercado Pago não retentar.
