@@ -10,6 +10,7 @@ import { OrderSummary } from '@/components/checkout/OrderSummary'
 import { MercadoPagoPayment } from '@/components/checkout/MercadoPagoPayment'
 import { Button } from '@/components/ui/Button'
 import { useDeliveryZones } from '@/hooks/useDeliveryZones'
+import { useDeliveryClosures } from '@/hooks/useDeliveryClosures'
 
 export function Checkout() {
   const navigate = useNavigate()
@@ -21,7 +22,8 @@ export function Checkout() {
     }
   }, [items.length, navigate])
 
-  const checkout = useCheckout(items)
+  const { rules: closureRules, loading: closuresLoading } = useDeliveryClosures()
+  const checkout = useCheckout(items, closureRules)
   const { zones, loading: zonesLoading } = useDeliveryZones()
   const selectedZone = useMemo(
     () => zones.find((z) => z.id === checkout.delivery.zone_id) ?? null,
@@ -86,6 +88,8 @@ export function Checkout() {
                 onDeliveryChange={checkout.updateDelivery}
                 zones={zones}
                 zonesLoading={zonesLoading}
+                closureRules={closureRules}
+                closuresLoading={closuresLoading}
               />
               <div className="flex flex-col gap-3 mt-8">
                 <Button onClick={checkout.nextStep} size="lg" className="w-full">

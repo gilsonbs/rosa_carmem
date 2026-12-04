@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import toast from 'react-hot-toast'
 import { maskCep, onlyDigits } from '@/utils/mask'
-import { getTodayIso } from '@/utils/format'
-import { formatCurrency } from '@/utils/format'
+import { formatCurrency, formatIsoDate, getTodayIso, shiftIsoDate } from '@/utils/format'
+import { filterTimesByClosures, type DeliveryClosureRule } from '@/utils/deliveryClosures'
 import { DELIVERY_TIME_OPTIONS, PERSONAL_MESSAGE_MAX } from '@/hooks/useCheckout'
 import type { AddressFormData, DeliveryFormData } from '@/hooks/useCheckout'
 import { groupZonesByMunicipality } from '@/hooks/useDeliveryZones'
@@ -26,7 +26,17 @@ interface DeliveryAddressFormProps {
   zonesLoading?: boolean
   /** Pedido manual no admin permite pedido sem zona (ex.: retirada). */
   zoneRequired?: boolean
+  /**
+   * Datas/horários fechados no admin. Quando informado, a data vira uma lista
+   * só com os dias disponíveis (datas fechadas não aparecem). Sem ele (pedido
+   * manual do admin) mantém o campo de data livre.
+   */
+  closureRules?: DeliveryClosureRule[]
+  closuresLoading?: boolean
 }
+
+/** Quantos dias à frente o cliente pode agendar a entrega. */
+const BOOKING_WINDOW_DAYS = 60
 
 const inputClasses =
   'w-full rounded-lg border border-blush/60 px-3.5 py-2.5 font-body text-sm text-texto focus:outline-none focus:ring-2 focus:ring-rosa/40 focus:border-rosa'
@@ -60,13 +70,42 @@ function getDeliveryConstraints() {
   return { todayIso, minDate, earliestH, earliestM, sameDayPossible }
 }
 
-function getAvailableTimeOptions(selectedDate: string): string[] {
+function getAvailableTimeOptions(selectedDate: string, rules: DeliveryClosureRule[] = []): string[] {
   const { todayIso, earliestH, earliestM } = getDeliveryConstraints()
-  if (selectedDate !== todayIso) return DELIVERY_TIME_OPTIONS
-  return DELIVERY_TIME_OPTIONS.filter((t) => {
-    const [h, m] = t.split(':').map(Number)
-    return h > earliestH || (h === earliestH && m >= earliestM)
-  })
+  const byAdvance =
+    selectedDate !== todayIso
+      ? DELIVERY_TIME_OPTIONS
+      : DELIVERY_TIME_OPTIONS.filter((t) => {
+          const [h, m] = t.split(':').map(Number)
+          return h > earliestH || (h === earliestH && m >= earliestM)
+        })
+  return filterTimesByClosures(rules, selectedDate, byAdvance)
+}
+
+interface DateOption {
+  iso: string
+  label: string
+}
+
+/** Dias que o cliente pode escolher: sem domingos e sem datas fechadas. */
+function getAvailableDateOptions(minDate: string, rules: DeliveryClosureRule[]): DateOption[] {
+  const options: DateOption[] = []
+  for (let i = 0; i < BOOKING_WINDOW_DAYS; i++) {
+    const iso = shiftIsoDate(minDate, i)
+    const [y, m, d] = iso.split('-').map(Number)
+    if (new Date(y, m - 1, d).getDay() === 0) continue // não entregamos aos domingos
+
+    const times = getAvailableTimeOptions(iso, rules)
+    if (times.length === 0) continue // fechado (ou sem horário restante hoje)
+
+    const weekday = formatIsoDate(iso, 'EEEE, dd/MM')
+    let label = weekday.charAt(0).toUpperCase() + weekday.slice(1)
+    if (times.length < DELIVERY_TIME_OPTIONS.length && rules.some((r) => r.date === iso)) {
+      label += ` (entregas até ${times[times.length - 1]})`
+    }
+    options.push({ iso, label })
+  }
+  return options
 }
 
 export function DeliveryAddressForm({
@@ -77,6 +116,8 @@ export function DeliveryAddressForm({
   zones,
   zonesLoading,
   zoneRequired = true,
+  closureRules,
+  closuresLoading,
 }: DeliveryAddressFormProps) {
   const selectedZone = zones.find((z) => z.id === delivery.zone_id) ?? null
   const messageLength = delivery.personal_message.length
@@ -107,7 +148,11 @@ export function DeliveryAddressForm({
   }, [selectableKey, match.autoZoneId, zonesLoading])
   const [lookingUpCep, setLookingUpCep] = useState(false)
   const { minDate, sameDayPossible } = getDeliveryConstraints()
-  const availableTimes = getAvailableTimeOptions(delivery.date)
+  const availableTimes = getAvailableTimeOptions(delivery.date, closureRules ?? [])
+  const dateOptions = useMemo(
+    () => (closureRules ? getAvailableDateOptions(minDate, closureRules) : []),
+    [closureRules, minDate],
+  )
 
   function handleAddressChange(e: ChangeEvent<HTMLInputElement>) {
     onAddressChange({ [e.target.name]: e.target.value })
@@ -336,17 +381,37 @@ export function DeliveryAddressForm({
           <label className={labelClasses} htmlFor="delivery_date">
             Data de entrega
           </label>
-          <input
-            id="delivery_date"
-            name="delivery_date"
-            type="date"
-            min={minDate}
-            value={delivery.date}
-            onChange={(e) => {
-              onDeliveryChange({ date: e.target.value, time: '' })
-            }}
-            className={inputClasses}
-          />
+          {closureRules ? (
+            <select
+              id="delivery_date"
+              name="delivery_date"
+              value={dateOptions.some((o) => o.iso === delivery.date) ? delivery.date : ''}
+              onChange={(e) => onDeliveryChange({ date: e.target.value, time: '' })}
+              disabled={closuresLoading}
+              className={inputClasses}
+            >
+              <option value="" disabled>
+                {closuresLoading ? 'Carregando datas...' : 'Selecione a data'}
+              </option>
+              {dateOptions.map((o) => (
+                <option key={o.iso} value={o.iso}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="delivery_date"
+              name="delivery_date"
+              type="date"
+              min={minDate}
+              value={delivery.date}
+              onChange={(e) => {
+                onDeliveryChange({ date: e.target.value, time: '' })
+              }}
+              className={inputClasses}
+            />
+          )}
           {!sameDayPossible && (
             <p className="text-[11px] text-texto/50 mt-1">
               Pedidos após as 15h são entregues no próximo dia útil.

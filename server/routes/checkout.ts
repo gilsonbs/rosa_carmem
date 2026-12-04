@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { supabaseAdmin } from '../lib/supabase'
 import { preferenceClient, paymentClient } from '../lib/mercadopago'
 import { markOrderPaid } from '../lib/orderPayment'
+import { checkDeliverySlot } from '../lib/deliveryClosures'
 import { logger } from '../lib/logger'
 
 export const checkoutRouter = Router()
@@ -103,6 +104,14 @@ checkoutRouter.post('/create-preference', async (req, res) => {
 
   const { items: cartItems, customer, address, delivery_date, delivery_time, delivery_zone_id } = body
   const personalMessage = body.personal_message?.trim().slice(0, PERSONAL_MESSAGE_MAX) || null
+
+  // Datas/horários fechados no admin ("Datas e horários"): o navegador já
+  // esconde essas opções, mas o servidor é quem garante.
+  const slotError = await checkDeliverySlot(delivery_date, delivery_time)
+  if (slotError) {
+    res.status(400).json({ error: slotError })
+    return
+  }
 
   // Taxa de entrega sempre vem do banco — nunca confiar em valor enviado pelo cliente.
   const { data: zone, error: zoneError } = await supabaseAdmin
