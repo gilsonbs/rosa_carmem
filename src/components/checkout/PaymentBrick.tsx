@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { ComponentProps } from 'react'
-import { initMercadoPago, CardPayment, Payment } from '@mercadopago/sdk-react'
+import { initMercadoPago, CardPayment } from '@mercadopago/sdk-react'
 import { MERCADOPAGO_PUBLIC_KEY } from '@/lib/mercadopago'
+import { PixPayment } from '@/components/checkout/PixPayment'
 
 const frontendUrl = window.location.origin
 
@@ -15,11 +16,11 @@ function ensureInit() {
 
 type Tab = 'card' | 'pix'
 type CardParam = Parameters<ComponentProps<typeof CardPayment>['onSubmit']>[0]
-type PixParam = Parameters<ComponentProps<typeof Payment>['onSubmit']>[0]
 
 interface Props {
   orderId: string
   amount: number
+  email: string
 }
 
 async function processPayment(orderId: string, formData: Record<string, unknown>) {
@@ -41,10 +42,9 @@ async function processPayment(orderId: string, formData: Record<string, unknown>
   } else if (result.status === 'rejected') {
     throw new Error('Pagamento recusado. Verifique os dados do cartão e tente novamente.')
   }
-  // pending (Pix) — brick exibe QR automaticamente
 }
 
-export function PaymentBrick({ orderId, amount }: Props) {
+export function PaymentBrick({ orderId, amount, email }: Props) {
   ensureInit()
   const [tab, setTab] = useState<Tab>('card')
 
@@ -52,8 +52,8 @@ export function PaymentBrick({ orderId, amount }: Props) {
     await processPayment(orderId, param as unknown as Record<string, unknown>)
   }
 
-  async function handlePix(param: PixParam) {
-    await processPayment(orderId, param.formData as unknown as Record<string, unknown>)
+  function handlePixPaid(paymentId: string) {
+    window.location.href = `${frontendUrl}/checkout/success?payment_id=${paymentId}`
   }
 
   return (
@@ -81,7 +81,7 @@ export function PaymentBrick({ orderId, amount }: Props) {
 
       {tab === 'card' && (
         <CardPayment
-          initialization={{ amount }}
+          initialization={{ amount, payer: { email } }}
           customization={{ paymentMethods: { minInstallments: 1, maxInstallments: 12 } }}
           onSubmit={handleCard}
           onError={(error) => console.error('MP CardPayment error:', error)}
@@ -89,12 +89,7 @@ export function PaymentBrick({ orderId, amount }: Props) {
       )}
 
       {tab === 'pix' && (
-        <Payment
-          initialization={{ amount }}
-          customization={{ paymentMethods: { bankTransfer: 'all' } }}
-          onSubmit={handlePix}
-          onError={(error) => console.error('MP Pix error:', error)}
-        />
+        <PixPayment orderId={orderId} amount={amount} onPaid={handlePixPaid} />
       )}
     </div>
   )

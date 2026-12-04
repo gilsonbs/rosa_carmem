@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import { supabaseAdmin } from '../lib/supabase'
 import { preferenceClient, paymentClient } from '../lib/mercadopago'
+import { confirmOrderPayment } from '../lib/orderPayment'
 
 export const checkoutRouter = Router()
 
@@ -270,6 +272,34 @@ checkoutRouter.post('/create-preference', async (req, res) => {
   }
 })
 
+/** Extrai uma mensagem legível do erro do SDK do Mercado Pago (que costuma rejeitar com objetos simples). */
+function describeMpError(error: unknown): string {
+  const e = error as { message?: string; cause?: Array<{ code?: string | number; description?: string }> }
+  const cause = Array.isArray(e?.cause)
+    ? e.cause.map((c) => `${c.code ?? ''} ${c.description ?? ''}`.trim()).join('; ')
+    : ''
+  return [e?.message, cause].filter(Boolean).join(' — ') || 'erro desconhecido'
+}
+
+type LoadedOrder =
+  | { error: string; status: number }
+  | { order: { id: string; amount: number; customer: { name: string; email: string } | null } }
+
+async function loadPayableOrder(orderId: string): Promise<LoadedOrder> {
+  const { data, error } = await supabaseAdmin
+    .from('orders')
+    .select('id, amount, payment_status, customer:customers(name, email)')
+    .eq('id', orderId)
+    .maybeSingle()
+
+  if (error || !data) return { error: 'Pedido não encontrado', status: 404 }
+  if (data.payment_status === 'approved') return { error: 'Este pedido já foi pago', status: 409 }
+
+  const customer = data.customer as unknown as { name: string; email: string } | null
+  return { order: { id: data.id as string, amount: Number(data.amount), customer } }
+}
+
+// Cartão de crédito/débito (Card Payment Brick envia o token do cartão).
 checkoutRouter.post('/process-payment', async (req, res) => {
   const { order_id, form_data } = req.body as {
     order_id: string
@@ -283,49 +313,160 @@ checkoutRouter.post('/process-payment', async (req, res) => {
 
   // O valor cobrado é sempre o total salvo no pedido (produtos + entrega),
   // nunca o transaction_amount enviado pelo navegador.
-  const { data: orderRow, error: orderError } = await supabaseAdmin
-    .from('orders')
-    .select('amount, payment_status')
-    .eq('id', order_id)
-    .maybeSingle()
-
-  if (orderError || !orderRow) {
-    res.status(404).json({ error: 'Pedido não encontrado' })
+  const loaded = await loadPayableOrder(order_id)
+  if ('error' in loaded) {
+    res.status(loaded.status).json({ error: loaded.error })
     return
   }
-
-  if (orderRow.payment_status === 'approved') {
-    res.status(409).json({ error: 'Este pedido já foi pago' })
-    return
-  }
+  const { order } = loaded
 
   try {
     const payment = await paymentClient.create({
       body: {
         ...form_data,
-        transaction_amount: Number(orderRow.amount),
+        transaction_amount: order.amount,
+        description: `Pedido Rosa Carmem #${order.id.slice(0, 8)}`,
         notification_url: `${apiUrl}/api/webhook/mercadopago`,
         external_reference: order_id,
       } as Parameters<typeof paymentClient.create>[0]['body'],
-      requestOptions: { idempotencyKey: order_id },
+      // Chave única por tentativa: com a chave fixa (order_id) o MP devolvia
+      // sempre a mesma resposta recusada, impedindo o cliente de tentar de novo.
+      requestOptions: { idempotencyKey: randomUUID() },
     })
 
-    await supabaseAdmin
-      .from('orders')
-      .update({
-        mercadopago_payment_id: payment.id ? String(payment.id) : null,
-        payment_status: payment.status ?? 'pending',
-      })
-      .eq('id', order_id)
+    const paymentId = payment.id ? String(payment.id) : null
+
+    if (payment.status === 'approved' && paymentId) {
+      await confirmOrderPayment(order_id, paymentId)
+    } else {
+      await supabaseAdmin
+        .from('orders')
+        .update({
+          mercadopago_payment_id: paymentId,
+          payment_status: payment.status === 'rejected' ? 'rejected' : 'pending',
+        })
+        .eq('id', order_id)
+    }
 
     res.json({
       status: payment.status,
+      status_detail: payment.status_detail,
       payment_id: payment.id,
     })
   } catch (error) {
-    console.error('Erro ao processar pagamento:', error)
-    res.status(500).json({ error: 'Erro ao processar pagamento' })
+    console.error('Erro ao processar pagamento (cartão):', describeMpError(error), error)
+    res.status(500).json({
+      error: `Não foi possível processar o cartão (${describeMpError(error)}). Confira os dados e tente novamente.`,
+    })
   }
+})
+
+// Pix: cria o pagamento no servidor e devolve o QR Code (imagem + copia-e-cola).
+checkoutRouter.post('/pix', async (req, res) => {
+  const { order_id } = req.body as { order_id?: string }
+
+  if (!order_id) {
+    res.status(400).json({ error: 'Dados incompletos' })
+    return
+  }
+
+  const loaded = await loadPayableOrder(order_id)
+  if ('error' in loaded) {
+    res.status(loaded.status).json({ error: loaded.error })
+    return
+  }
+  const { order } = loaded
+
+  if (!order.customer?.email) {
+    res.status(400).json({ error: 'Pedido sem e-mail do cliente' })
+    return
+  }
+
+  const [firstName, ...rest] = order.customer.name.trim().split(/\s+/)
+  const expiration = new Date(Date.now() + 30 * 60 * 1000)
+
+  try {
+    const payment = await paymentClient.create({
+      body: {
+        transaction_amount: order.amount,
+        description: `Pedido Rosa Carmem #${order.id.slice(0, 8)}`,
+        payment_method_id: 'pix',
+        payer: {
+          email: order.customer.email,
+          first_name: firstName,
+          last_name: rest.join(' ') || firstName,
+        },
+        date_of_expiration: expiration.toISOString().replace('Z', '-00:00'),
+        notification_url: `${apiUrl}/api/webhook/mercadopago`,
+        external_reference: order_id,
+      },
+      // Mesma chave por pedido: reabrir a aba Pix devolve o mesmo QR Code.
+      requestOptions: { idempotencyKey: `${order_id}-pix` },
+    })
+
+    const tx = payment.point_of_interaction?.transaction_data
+
+    if (!tx?.qr_code || !tx.qr_code_base64) {
+      console.error('Pix criado sem QR Code:', JSON.stringify(payment))
+      res.status(500).json({ error: 'O Mercado Pago não retornou o QR Code. Tente novamente.' })
+      return
+    }
+
+    await supabaseAdmin
+      .from('orders')
+      .update({ mercadopago_payment_id: payment.id ? String(payment.id) : null })
+      .eq('id', order_id)
+
+    res.json({
+      payment_id: payment.id,
+      status: payment.status,
+      qr_code: tx.qr_code,
+      qr_code_base64: tx.qr_code_base64,
+      expires_at: payment.date_of_expiration ?? expiration.toISOString(),
+    })
+  } catch (error) {
+    console.error('Erro ao gerar Pix:', describeMpError(error), error)
+    res.status(500).json({ error: `Não foi possível gerar o Pix (${describeMpError(error)}).` })
+  }
+})
+
+// Consulta usada pelo navegador enquanto espera o Pix ser pago. Pergunta
+// direto ao Mercado Pago, então funciona mesmo se o webhook não chegar.
+checkoutRouter.get('/payment-status', async (req, res) => {
+  const orderId = req.query.order_id
+
+  if (typeof orderId !== 'string' || !orderId) {
+    res.status(400).json({ error: 'order_id é obrigatório' })
+    return
+  }
+
+  const { data: order } = await supabaseAdmin
+    .from('orders')
+    .select('id, payment_status, mercadopago_payment_id')
+    .eq('id', orderId)
+    .maybeSingle()
+
+  if (!order) {
+    res.status(404).json({ error: 'Pedido não encontrado' })
+    return
+  }
+
+  if (order.payment_status !== 'approved' && order.mercadopago_payment_id) {
+    try {
+      const payment = await paymentClient.get({ id: Number(order.mercadopago_payment_id) })
+      if (payment.status === 'approved') {
+        await confirmOrderPayment(order.id, order.mercadopago_payment_id)
+        res.json({ status: 'approved', payment_id: order.mercadopago_payment_id })
+        return
+      }
+      res.json({ status: payment.status ?? 'pending', payment_id: order.mercadopago_payment_id })
+      return
+    } catch (error) {
+      console.error('Erro ao consultar pagamento:', describeMpError(error))
+    }
+  }
+
+  res.json({ status: order.payment_status, payment_id: order.mercadopago_payment_id })
 })
 
 // Usada pela página /checkout/success para exibir os dados do pedido.

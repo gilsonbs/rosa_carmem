@@ -43,6 +43,7 @@ export function Checkout() {
           <div className="bg-white/60 rounded-2xl p-6 md:p-8">
             <PaymentBrick
               orderId={checkout.orderId}
+              email={checkout.customer.email.trim()}
               amount={checkout.paymentAmount ?? totalPrice + (selectedZone?.fee ?? 0)}
             />
           </div>
