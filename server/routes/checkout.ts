@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { supabaseAdmin } from '../lib/supabase'
 import { preferenceClient, paymentClient } from '../lib/mercadopago'
+import { markOrderPaid } from '../lib/orderPayment'
+import { logger } from '../lib/logger'
 
 export const checkoutRouter = Router()
 
@@ -310,13 +312,33 @@ checkoutRouter.post('/process-payment', async (req, res) => {
       requestOptions: { idempotencyKey: order_id },
     })
 
-    await supabaseAdmin
-      .from('orders')
-      .update({
-        mercadopago_payment_id: payment.id ? String(payment.id) : null,
-        payment_status: payment.status ?? 'pending',
-      })
-      .eq('id', order_id)
+    const paymentIdStr = payment.id ? String(payment.id) : null
+
+    if (payment.status === 'approved' && paymentIdStr) {
+      // Cartão aprovado na hora: confirma o pedido, baixa estoque e avisa a
+      // loja no Telegram. Se o webhook chegar depois, markOrderPaid não repete nada.
+      try {
+        await markOrderPaid(order_id, paymentIdStr, payment.transaction_amount ?? undefined)
+      } catch (markError) {
+        // O pagamento foi aprovado no Mercado Pago: não devolvemos erro ao
+        // cliente. O webhook tenta confirmar o pedido de novo.
+        logger.error('process-payment markOrderPaid', markError)
+      }
+    } else {
+      // Pix (pending), cartão em análise (in_process) ou recusado. O banco só
+      // aceita pending/approved/rejected/refunded. O filtro evita sobrescrever
+      // um pedido que o webhook já tenha aprovado.
+      const { error: updateError } = await supabaseAdmin
+        .from('orders')
+        .update({
+          mercadopago_payment_id: paymentIdStr,
+          payment_status: payment.status === 'rejected' ? 'rejected' : 'pending',
+        })
+        .eq('id', order_id)
+        .neq('payment_status', 'approved')
+
+      if (updateError) logger.error('process-payment update', updateError)
+    }
 
     res.json({
       status: payment.status,

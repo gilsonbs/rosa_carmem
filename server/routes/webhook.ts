@@ -2,8 +2,7 @@ import { Router } from 'express'
 import { WebhookSignatureValidator } from 'mercadopago'
 import { supabaseAdmin } from '../lib/supabase'
 import { orderClient, paymentClient } from '../lib/mercadopago'
-import { decrementStock } from '../lib/stock'
-// restoreStock importado somente se necessário no futuro
+import { markOrderPaid, applyPaidOrderSideEffects } from '../lib/orderPayment'
 import { logger } from '../lib/logger'
 
 export const webhookRouter = Router()
@@ -145,19 +144,6 @@ webhookRouter.post('/mercadopago', async (req, res) => {
 
     const paymentIdStr = info.providerPaymentId
 
-    // e) Idempotência: se este payment_id já gerou um pedido, ignora.
-    const { data: existingByPaymentId } = await supabaseAdmin
-      .from('orders')
-      .select('id')
-      .eq('mercadopago_payment_id', paymentIdStr)
-      .maybeSingle()
-
-    if (existingByPaymentId) {
-      logger.ignored('duplicate webhook', { payment_id: paymentIdStr })
-      res.sendStatus(200)
-      return
-    }
-
     // d) Metadata salva na criação da preferência (usada apenas no fallback,
     // só disponível de fato quando a notificação veio via Payment).
     const metadata = info.metadata
@@ -174,105 +160,79 @@ webhookRouter.post('/mercadopago', async (req, res) => {
       order = data
     }
 
-    let isNewOrder = false
+    if (!order) {
+      const { data } = await supabaseAdmin
+        .from('orders')
+        .select('id, product_id')
+        .eq('mercadopago_payment_id', paymentIdStr)
+        .maybeSingle()
+      order = data
+    }
 
     if (order) {
-      // Caminho normal: a order já foi criada (pending) na criação da
-      // preferência (server/routes/checkout.ts). Aqui só confirmamos o
-      // pagamento nela — evita duplicar a mesma compra em duas linhas.
-      // O histórico dessa mudança de status é gravado automaticamente pelo
-      // trigger `trigger_order_status_change` (database/triggers.sql), não
-      // precisamos inserir manualmente aqui.
-      const { error: updateError } = await supabaseAdmin
-        .from('orders')
-        .update({
-          payment_status: 'approved',
-          order_status: 'confirmed',
-          mercadopago_payment_id: paymentIdStr,
-          ...(info.amount != null ? { amount: info.amount } : {}),
-        })
-        .eq('id', order.id)
-
-      if (updateError) throw updateError
-
-      logger.orderUpdated(order.id, order.product_id)
-    } else {
-      // f.1) Fallback: nenhuma order pendente encontrada (ex.: preferência
-      // criada fora do fluxo padrão). Cria a partir da metadata do pagamento.
-      if (!metadata.product_id || !metadata.customer_id || !metadata.address) {
-        logger.error(
-          'webhook',
-          new Error(`Pedido não encontrado para payment ${paymentIdStr} e metadata incompleta`),
-        )
-        res.sendStatus(200)
-        return
-      }
-
-      const { data: newOrder, error: insertError } = await supabaseAdmin
-        .from('orders')
-        .insert({
-          customer_id: metadata.customer_id,
-          product_id: metadata.product_id,
-          amount: info.amount ?? 0,
-          payment_status: 'approved',
-          order_status: 'confirmed',
-          street: metadata.address.street,
-          number: metadata.address.number,
-          complement: metadata.address.complement || null,
-          neighborhood: metadata.address.neighborhood,
-          city: metadata.address.city,
-          state: metadata.address.state,
-          zip_code: metadata.address.zip_code,
-          delivery_date: metadata.delivery_date,
-          delivery_time: metadata.delivery_time,
-          delivery_zone_id: metadata.delivery_zone_id ?? null,
-          delivery_fee: metadata.delivery_fee ?? 0,
-          personal_message: metadata.personal_message ?? null,
-          mercadopago_payment_id: paymentIdStr,
-        })
-        .select('id, product_id')
-        .single()
-
-      if (insertError || !newOrder) {
-        throw insertError ?? new Error('Falha ao criar pedido a partir do webhook')
-      }
-
-      order = newOrder
-      isNewOrder = true
-      logger.orderCreated(order.id, order.product_id)
+      // Caminho normal: a order já foi criada (pending) no checkout. Aqui só
+      // confirmamos o pagamento. markOrderPaid é idempotente: se o checkout
+      // (cartão aprovado na hora) ou outra notificação já confirmou, não faz
+      // nada — então não baixa estoque nem avisa a loja duas vezes.
+      // O histórico da mudança de status é gravado pelo trigger
+      // `trigger_order_status_change` (database/triggers.sql).
+      await markOrderPaid(order.id, paymentIdStr, info.amount)
+      res.sendStatus(200)
+      return
     }
 
-    // f.2) Histórico de status. Só precisa do insert manual quando a order
-    // acabou de ser criada (INSERT não dispara o trigger, que só escuta
-    // AFTER UPDATE) — no caminho normal acima, o trigger já cuidou disso.
-    if (isNewOrder) {
-      const { error: historyError } = await supabaseAdmin
-        .from('order_status_history')
-        .insert({ order_id: order.id, status: 'confirmed' })
-
-      if (historyError) throw historyError
+    // f.1) Fallback: nenhuma order encontrada (ex.: preferência criada fora do
+    // fluxo padrão). Cria a partir da metadata do pagamento.
+    if (!metadata.product_id || !metadata.customer_id || !metadata.address) {
+      logger.error(
+        'webhook',
+        new Error(`Pedido não encontrado para payment ${paymentIdStr} e metadata incompleta`),
+      )
+      res.sendStatus(200)
+      return
     }
 
-    // f.3-5) Baixa de estoque por item do pedido (suporte a múltiplos produtos).
-    const { data: orderItems } = await supabaseAdmin
-      .from('order_items')
-      .select('product_id, quantity')
-      .eq('order_id', order.id)
+    const { data: newOrder, error: insertError } = await supabaseAdmin
+      .from('orders')
+      .insert({
+        customer_id: metadata.customer_id,
+        product_id: metadata.product_id,
+        amount: info.amount ?? 0,
+        payment_status: 'approved',
+        order_status: 'confirmed',
+        street: metadata.address.street,
+        number: metadata.address.number,
+        complement: metadata.address.complement || null,
+        neighborhood: metadata.address.neighborhood,
+        city: metadata.address.city,
+        state: metadata.address.state,
+        zip_code: metadata.address.zip_code,
+        delivery_date: metadata.delivery_date,
+        delivery_time: metadata.delivery_time,
+        delivery_zone_id: metadata.delivery_zone_id ?? null,
+        delivery_fee: metadata.delivery_fee ?? 0,
+        personal_message: metadata.personal_message ?? null,
+        mercadopago_payment_id: paymentIdStr,
+      })
+      .select('id, product_id')
+      .single()
 
-    if (orderItems && orderItems.length > 0) {
-      for (const oi of orderItems) {
-        const stockResult = await decrementStock(oi.product_id, supabaseAdmin, oi.quantity)
-        if (!stockResult.success) {
-          logger.error('stock decrement', new Error(stockResult.error ?? 'erro desconhecido'))
-        }
-      }
-    } else {
-      // Fallback para pedidos antigos sem order_items
-      const stockResult = await decrementStock(order.product_id, supabaseAdmin)
-      if (!stockResult.success) {
-        logger.error('stock decrement', new Error(stockResult.error ?? 'erro desconhecido'))
-      }
+    if (insertError || !newOrder) {
+      throw insertError ?? new Error('Falha ao criar pedido a partir do webhook')
     }
+
+    logger.orderCreated(newOrder.id, newOrder.product_id)
+
+    // f.2) Histórico de status: INSERT não dispara o trigger (que só escuta
+    // AFTER UPDATE), então gravamos manualmente.
+    const { error: historyError } = await supabaseAdmin
+      .from('order_status_history')
+      .insert({ order_id: newOrder.id, status: 'confirmed' })
+
+    if (historyError) throw historyError
+
+    // f.3) Baixa de estoque + aviso no Telegram.
+    await applyPaidOrderSideEffects(newOrder.id, newOrder.product_id)
 
     // g) Sempre 200 para o Mercado Pago não retentar.
     res.sendStatus(200)
