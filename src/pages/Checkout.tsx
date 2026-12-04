@@ -45,6 +45,7 @@ export function Checkout() {
               orderId={checkout.orderId}
               amount={checkout.paymentAmount ?? totalPrice + (selectedZone?.fee ?? 0)}
               payerEmail={checkout.customer.email}
+              initPoint={checkout.initPoint ?? undefined}
             />
           </div>
         </div>

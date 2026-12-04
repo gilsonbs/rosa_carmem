@@ -53,6 +53,7 @@ export function useCheckout(cartItems: CartItem[]) {
   const [submitting, setSubmitting] = useState(false)
   const [orderId, setOrderId] = useState<string | null>(null)
   const [preferenceId, setPreferenceId] = useState<string | null>(null)
+  const [initPoint, setInitPoint] = useState<string | null>(null)
   const [paymentAmount, setPaymentAmount] = useState<number | null>(null)
 
   function updateCustomer(patch: Partial<CustomerFormData>) {
@@ -146,7 +147,7 @@ export function useCheckout(cartItems: CartItem[]) {
 
     setSubmitting(true)
     try {
-      const { order_id, preference_id, amount } = await createPaymentPreference({
+      const { order_id, preference_id, init_point, amount } = await createPaymentPreference({
         items: cartItems.map((i) => ({ product_id: i.product.id, quantity: i.quantity })),
         customer: {
           name: customer.name.trim(),
@@ -170,6 +171,7 @@ export function useCheckout(cartItems: CartItem[]) {
 
       setOrderId(order_id)
       setPreferenceId(preference_id)
+      setInitPoint(init_point)
       setPaymentAmount(amount)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Erro ao processar pagamento'
@@ -187,6 +189,7 @@ export function useCheckout(cartItems: CartItem[]) {
     submitting,
     orderId,
     preferenceId,
+    initPoint,
     paymentAmount,
     updateCustomer,
     updateAddress,

@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, SyntheticEvent } from 'react'
 import { initMercadoPago, CardPayment } from '@mercadopago/sdk-react'
-import { MERCADOPAGO_PUBLIC_KEY } from '@/lib/mercadopago'
+import { MERCADOPAGO_PUBLIC_KEY, redirectToCheckout } from '@/lib/mercadopago'
+import { Button } from '@/components/ui/Button'
 import { PixPayment } from '@/components/checkout/PixPayment'
 
 const frontendUrl = window.location.origin
@@ -22,6 +23,8 @@ interface Props {
   amount: number
   /** E-mail informado no checkout: vai pré-preenchido no Brick do cartão (o campo some). */
   payerEmail?: string
+  /** Link do checkout hospedado pelo Mercado Pago (alternativa ao formulário embutido). */
+  initPoint?: string
 }
 
 async function processPayment(orderId: string, formData: Record<string, unknown>) {
@@ -61,7 +64,7 @@ function syncAutofilledFields(event: SyntheticEvent) {
   })
 }
 
-export function PaymentBrick({ orderId, amount, payerEmail }: Props) {
+export function PaymentBrick({ orderId, amount, payerEmail, initPoint }: Props) {
   ensureInit()
   const [tab, setTab] = useState<Tab>('card')
 
@@ -126,6 +129,21 @@ export function PaymentBrick({ orderId, amount, payerEmail }: Props) {
             onSubmit={handleCard}
             onError={handleCardError}
           />
+          {initPoint && (
+            <div className="mt-8 pt-6 border-t border-blush/40 text-center">
+              <p className="font-body text-sm text-texto/60 mb-3">
+                Com problema para pagar com cartão aqui?
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                onClick={() => redirectToCheckout(initPoint)}
+              >
+                Pagar na página do Mercado Pago
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

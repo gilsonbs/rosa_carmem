@@ -487,13 +487,37 @@ checkoutRouter.get('/order-by-payment', async (req, res) => {
     return
   }
 
-  const { data: order, error } = await supabaseAdmin
+  const orderColumns =
+    'id, order_status, delivery_date, delivery_time, street, number, complement, neighborhood, city, state, product:products(name)'
+
+  let { data: order, error } = await supabaseAdmin
     .from('orders')
-    .select(
-      'id, order_status, delivery_date, delivery_time, street, number, complement, neighborhood, city, state, product:products(name)',
-    )
+    .select(orderColumns)
     .eq('mercadopago_payment_id', paymentId)
     .maybeSingle()
+
+  // Checkout Pro: o cliente volta do Mercado Pago antes do webhook chegar.
+  // Perguntamos o pagamento direto ao MP e confirmamos o pedido por aqui
+  // (markOrderPaid é idempotente, então o webhook depois não repete nada).
+  if (!order && /^\d+$/.test(paymentId)) {
+    try {
+      const payment = await paymentClient.get({ id: Number(paymentId) })
+      if (payment.status === 'approved' && payment.external_reference) {
+        await markOrderPaid(
+          payment.external_reference,
+          paymentId,
+          payment.transaction_amount ?? undefined,
+        )
+        ;({ data: order, error } = await supabaseAdmin
+          .from('orders')
+          .select(orderColumns)
+          .eq('id', payment.external_reference)
+          .maybeSingle())
+      }
+    } catch (mpError) {
+      logger.error('order-by-payment fallback', mpError)
+    }
+  }
 
   if (error || !order) {
     res.status(404).json({ error: 'Pedido não encontrado' })
