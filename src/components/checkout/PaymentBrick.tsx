@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { ComponentProps } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import type { ComponentProps, SyntheticEvent } from 'react'
 import { initMercadoPago, CardPayment } from '@mercadopago/sdk-react'
 import { MERCADOPAGO_PUBLIC_KEY } from '@/lib/mercadopago'
 import { PixPayment } from '@/components/checkout/PixPayment'
@@ -20,7 +20,8 @@ type CardParam = Parameters<ComponentProps<typeof CardPayment>['onSubmit']>[0]
 interface Props {
   orderId: string
   amount: number
-  email: string
+  /** E-mail informado no checkout: vai pré-preenchido no Brick do cartão (o campo some). */
+  payerEmail?: string
 }
 
 async function processPayment(orderId: string, formData: Record<string, unknown>) {
@@ -44,17 +45,50 @@ async function processPayment(orderId: string, formData: Record<string, unknown>
   }
 }
 
-export function PaymentBrick({ orderId, amount, email }: Props) {
+/**
+ * Preenchimento automático (iPhone/Chrome/gerenciador de senhas) às vezes põe
+ * o texto nos campos do Brick sem disparar 'input' — o Brick acha que estão
+ * vazios e trava em "Preencha todos os dados para continuar". Antes do clique
+ * em "Pagar", reenviamos um 'input' para cada campo preenchido.
+ * (Só 'input': disparar change/blur junto faz o Brick rejeitar o valor.)
+ */
+function syncAutofilledFields(event: SyntheticEvent) {
+  const target = event.target as HTMLElement | null
+  if (!target?.closest?.('button')) return
+  if (event.type === 'keydown' && (event as unknown as KeyboardEvent).key !== 'Enter') return
+  event.currentTarget.querySelectorAll('input').forEach((el) => {
+    if (el.value) el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+export function PaymentBrick({ orderId, amount, payerEmail }: Props) {
   ensureInit()
   const [tab, setTab] = useState<Tab>('card')
 
-  async function handleCard(param: CardParam) {
-    await processPayment(orderId, param as unknown as Record<string, unknown>)
-  }
+  // O Brick é destruído e recriado sempre que initialization/customization/
+  // callbacks mudam de referência — por isso tudo aqui é memorizado.
+  const orderIdRef = useRef(orderId)
+  orderIdRef.current = orderId
 
-  function handlePixPaid(paymentId: string) {
+  const email = payerEmail?.trim() || undefined
+  const cardInitialization = useMemo(
+    () => ({ amount, ...(email ? { payer: { email } } : {}) }),
+    [amount, email],
+  )
+  const cardCustomization = useMemo(
+    () => ({ paymentMethods: { minInstallments: 1, maxInstallments: 12 } }),
+    [],
+  )
+
+  const handleCard = useCallback(async (param: CardParam) => {
+    await processPayment(orderIdRef.current, param as unknown as Record<string, unknown>)
+  }, [])
+
+  const handleCardError = useCallback((error: unknown) => console.error('MP CardPayment error:', error), [])
+
+  const handlePixPaid = useCallback((paymentId: string) => {
     window.location.href = `${frontendUrl}/checkout/success?payment_id=${paymentId}`
-  }
+  }, [])
 
   return (
     <div>
@@ -80,17 +114,22 @@ export function PaymentBrick({ orderId, amount, email }: Props) {
       </div>
 
       {tab === 'card' && (
-        <CardPayment
-          initialization={{ amount, payer: { email } }}
-          customization={{ paymentMethods: { minInstallments: 1, maxInstallments: 12 } }}
-          onSubmit={handleCard}
-          onError={(error) => console.error('MP CardPayment error:', error)}
-        />
+        <div
+          onPointerDownCapture={syncAutofilledFields}
+          onTouchStartCapture={syncAutofilledFields}
+          onMouseDownCapture={syncAutofilledFields}
+          onKeyDownCapture={syncAutofilledFields}
+        >
+          <CardPayment
+            initialization={cardInitialization}
+            customization={cardCustomization}
+            onSubmit={handleCard}
+            onError={handleCardError}
+          />
+        </div>
       )}
 
-      {tab === 'pix' && (
-        <PixPayment orderId={orderId} amount={amount} onPaid={handlePixPaid} />
-      )}
+      {tab === 'pix' && <PixPayment orderId={orderId} amount={amount} onPaid={handlePixPaid} />}
     </div>
   )
 }

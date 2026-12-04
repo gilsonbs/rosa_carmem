@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import { supabaseAdmin } from '../lib/supabase'
 import { preferenceClient, paymentClient } from '../lib/mercadopago'
-import { confirmOrderPayment } from '../lib/orderPayment'
+import { markOrderPaid } from '../lib/orderPayment'
+import { logger } from '../lib/logger'
 
 export const checkoutRouter = Router()
 
@@ -337,15 +338,23 @@ checkoutRouter.post('/process-payment', async (req, res) => {
     const paymentId = payment.id ? String(payment.id) : null
 
     if (payment.status === 'approved' && paymentId) {
-      await confirmOrderPayment(order_id, paymentId)
+      try {
+        await markOrderPaid(order_id, paymentId, payment.transaction_amount ?? undefined)
+      } catch (markError) {
+        // Já foi aprovado no Mercado Pago: não devolvemos erro ao cliente; o webhook confirma de novo.
+        logger.error('process-payment markOrderPaid', markError)
+      }
     } else {
-      await supabaseAdmin
+      const { error: updateError } = await supabaseAdmin
         .from('orders')
         .update({
           mercadopago_payment_id: paymentId,
           payment_status: payment.status === 'rejected' ? 'rejected' : 'pending',
         })
         .eq('id', order_id)
+        .neq('payment_status', 'approved')
+
+      if (updateError) logger.error('process-payment update', updateError)
     }
 
     res.json({
@@ -455,7 +464,7 @@ checkoutRouter.get('/payment-status', async (req, res) => {
     try {
       const payment = await paymentClient.get({ id: Number(order.mercadopago_payment_id) })
       if (payment.status === 'approved') {
-        await confirmOrderPayment(order.id, order.mercadopago_payment_id)
+        await markOrderPaid(order.id, order.mercadopago_payment_id)
         res.json({ status: 'approved', payment_id: order.mercadopago_payment_id })
         return
       }
