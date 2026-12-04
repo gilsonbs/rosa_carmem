@@ -3,6 +3,7 @@ import toast from 'react-hot-toast'
 import { createPaymentPreference } from '@/lib/mercadopago'
 import { onlyDigits } from '@/utils/mask'
 import type { CartItem } from '@/hooks/useCart'
+import { isDeliveryAllowed, type DeliveryClosureRule } from '@/utils/deliveryClosures'
 
 export interface CustomerFormData {
   name: string
@@ -45,7 +46,7 @@ const initialAddress: AddressFormData = {
 }
 const initialDelivery: DeliveryFormData = { date: '', time: '', zone_id: '', personal_message: '' }
 
-export function useCheckout(cartItems: CartItem[]) {
+export function useCheckout(cartItems: CartItem[], closureRules: DeliveryClosureRule[] = []) {
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [customer, setCustomer] = useState<CustomerFormData>(initialCustomer)
   const [address, setAddress] = useState<AddressFormData>(initialAddress)
@@ -125,6 +126,10 @@ export function useCheckout(cartItems: CartItem[]) {
     }
     if (!DELIVERY_TIME_OPTIONS.includes(delivery.time)) {
       toast.error('Selecione um horário de entrega')
+      return false
+    }
+    if (!isDeliveryAllowed(closureRules, delivery.date, delivery.time)) {
+      toast.error('Essa data ou horário não está disponível para entrega. Escolha outro.')
       return false
     }
     return true

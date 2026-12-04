@@ -26,6 +26,7 @@ import { HeroConfig } from '@/pages/admin/HeroConfig'
 import { CategoryConfig } from '@/pages/admin/CategoryConfig'
 import { AnnouncementBannerConfig } from '@/pages/admin/AnnouncementBannerConfig'
 import { ZonasEntrega } from '@/pages/admin/ZonasEntrega'
+import { DatasHorarios } from '@/pages/admin/DatasHorarios'
 import { Login } from '@/pages/admin/Login'
 
 function App() {
@@ -69,6 +70,7 @@ function App() {
             <Route path="categorias" element={<CategoryConfig />} />
             <Route path="banner" element={<AnnouncementBannerConfig />} />
             <Route path="zonas" element={<ZonasEntrega />} />
+            <Route path="datas" element={<DatasHorarios />} />
           </Route>
         </Routes>
       </BrowserRouter>
