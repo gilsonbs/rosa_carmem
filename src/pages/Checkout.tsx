@@ -44,6 +44,7 @@ export function Checkout() {
             <PaymentBrick
               orderId={checkout.orderId}
               amount={checkout.paymentAmount ?? totalPrice + (selectedZone?.fee ?? 0)}
+              payerEmail={checkout.customer.email}
             />
           </div>
         </div>

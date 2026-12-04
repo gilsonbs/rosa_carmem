@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { ComponentProps } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import type { ComponentProps, SyntheticEvent } from 'react'
 import { initMercadoPago, CardPayment, Payment } from '@mercadopago/sdk-react'
 import { MERCADOPAGO_PUBLIC_KEY } from '@/lib/mercadopago'
 
@@ -20,6 +20,8 @@ type PixParam = Parameters<ComponentProps<typeof Payment>['onSubmit']>[0]
 interface Props {
   orderId: string
   amount: number
+  /** E-mail informado no checkout: vai pré-preenchido nos Bricks (o campo some). */
+  payerEmail?: string
 }
 
 async function processPayment(orderId: string, formData: Record<string, unknown>) {
@@ -44,17 +46,56 @@ async function processPayment(orderId: string, formData: Record<string, unknown>
   // pending (Pix) — brick exibe QR automaticamente
 }
 
-export function PaymentBrick({ orderId, amount }: Props) {
+/**
+ * Preenchimento automático (iPhone/Chrome/gerenciador de senhas) às vezes põe
+ * o texto nos campos do Brick sem disparar 'input' — o Brick acha que estão
+ * vazios e trava em "Preencha todos os dados para continuar". Antes do clique
+ * em "Pagar", reenviamos um 'input' para cada campo preenchido.
+ * (Só 'input': disparar change/blur junto faz o Brick rejeitar o valor.)
+ */
+function syncAutofilledFields(event: SyntheticEvent) {
+  const target = event.target as HTMLElement | null
+  if (!target?.closest?.('button')) return
+  if (event.type === 'keydown' && (event as unknown as KeyboardEvent).key !== 'Enter') return
+  event.currentTarget.querySelectorAll('input').forEach((el) => {
+    if (el.value) el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+export function PaymentBrick({ orderId, amount, payerEmail }: Props) {
   ensureInit()
   const [tab, setTab] = useState<Tab>('card')
 
-  async function handleCard(param: CardParam) {
-    await processPayment(orderId, param as unknown as Record<string, unknown>)
-  }
+  // O Brick é destruído e recriado sempre que initialization/customization/
+  // callbacks mudam de referência — por isso tudo aqui é memorizado.
+  const orderIdRef = useRef(orderId)
+  orderIdRef.current = orderId
 
-  async function handlePix(param: PixParam) {
-    await processPayment(orderId, param.formData as unknown as Record<string, unknown>)
-  }
+  const email = payerEmail?.trim() || undefined
+  const cardInitialization = useMemo(
+    () => ({ amount, ...(email ? { payer: { email } } : {}) }),
+    [amount, email],
+  )
+  const pixInitialization = useMemo(
+    () => ({ amount, ...(email ? { payer: { email } } : {}) }),
+    [amount, email],
+  )
+  const cardCustomization = useMemo(
+    () => ({ paymentMethods: { minInstallments: 1, maxInstallments: 12 } }),
+    [],
+  )
+  const pixCustomization = useMemo(() => ({ paymentMethods: { bankTransfer: 'all' as const } }), [])
+
+  const handleCard = useCallback(async (param: CardParam) => {
+    await processPayment(orderIdRef.current, param as unknown as Record<string, unknown>)
+  }, [])
+
+  const handlePix = useCallback(async (param: PixParam) => {
+    await processPayment(orderIdRef.current, param.formData as unknown as Record<string, unknown>)
+  }, [])
+
+  const handleCardError = useCallback((error: unknown) => console.error('MP CardPayment error:', error), [])
+  const handlePixError = useCallback((error: unknown) => console.error('MP Pix error:', error), [])
 
   return (
     <div>
@@ -79,23 +120,30 @@ export function PaymentBrick({ orderId, amount }: Props) {
         ))}
       </div>
 
-      {tab === 'card' && (
-        <CardPayment
-          initialization={{ amount }}
-          customization={{ paymentMethods: { minInstallments: 1, maxInstallments: 12 } }}
-          onSubmit={handleCard}
-          onError={(error) => console.error('MP CardPayment error:', error)}
-        />
-      )}
+      <div
+        onPointerDownCapture={syncAutofilledFields}
+        onTouchStartCapture={syncAutofilledFields}
+        onMouseDownCapture={syncAutofilledFields}
+        onKeyDownCapture={syncAutofilledFields}
+      >
+        {tab === 'card' && (
+          <CardPayment
+            initialization={cardInitialization}
+            customization={cardCustomization}
+            onSubmit={handleCard}
+            onError={handleCardError}
+          />
+        )}
 
-      {tab === 'pix' && (
-        <Payment
-          initialization={{ amount }}
-          customization={{ paymentMethods: { bankTransfer: 'all' } }}
-          onSubmit={handlePix}
-          onError={(error) => console.error('MP Pix error:', error)}
-        />
-      )}
+        {tab === 'pix' && (
+          <Payment
+            initialization={pixInitialization}
+            customization={pixCustomization}
+            onSubmit={handlePix}
+            onError={handlePixError}
+          />
+        )}
+      </div>
     </div>
   )
 }
