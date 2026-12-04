@@ -3,6 +3,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { CustomerForm } from '@/components/checkout/CustomerForm'
 import { DeliveryAddressForm } from '@/components/checkout/DeliveryAddressForm'
+import { useDeliveryTimes } from '@/hooks/useDeliveryTimes'
 import { Button } from '@/components/ui/Button'
 import { onlyDigits } from '@/utils/mask'
 import { formatCurrency } from '@/utils/format'
@@ -41,6 +42,7 @@ const inputClasses =
 const labelClasses = 'block font-subtitle text-sm text-texto/80 mb-1.5'
 
 export function ManualOrderForm({ products, onSubmit, onCancel }: ManualOrderFormProps) {
+  const { times: deliveryTimes } = useDeliveryTimes()
   const [customer, setCustomer] = useState<CustomerFormData>(initialCustomer)
   const [address, setAddress] = useState<AddressFormData>(initialAddress)
   const [delivery, setDelivery] = useState<DeliveryFormData>(initialDelivery)
@@ -214,6 +216,7 @@ export function ManualOrderForm({ products, onSubmit, onCancel }: ManualOrderFor
           zones={zones}
           zonesLoading={zonesLoading}
           zoneRequired={false}
+          timeOptions={deliveryTimes}
         />
       </div>
 

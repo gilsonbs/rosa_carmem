@@ -4,6 +4,7 @@ import { createPaymentPreference } from '@/lib/mercadopago'
 import { onlyDigits } from '@/utils/mask'
 import type { CartItem } from '@/hooks/useCart'
 import { isDeliveryAllowed, type DeliveryClosureRule } from '@/utils/deliveryClosures'
+import { DEFAULT_DELIVERY_TIMES } from '@/utils/deliveryTimes'
 
 export interface CustomerFormData {
   name: string
@@ -32,7 +33,6 @@ export interface DeliveryFormData {
 export const PERSONAL_MESSAGE_MAX = 300
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-export const DELIVERY_TIME_OPTIONS = ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00']
 
 const initialCustomer: CustomerFormData = { name: '', email: '', phone: '' }
 const initialAddress: AddressFormData = {
@@ -46,7 +46,11 @@ const initialAddress: AddressFormData = {
 }
 const initialDelivery: DeliveryFormData = { date: '', time: '', zone_id: '', personal_message: '' }
 
-export function useCheckout(cartItems: CartItem[], closureRules: DeliveryClosureRule[] = []) {
+export function useCheckout(
+  cartItems: CartItem[],
+  closureRules: DeliveryClosureRule[] = [],
+  timeOptions: string[] = DEFAULT_DELIVERY_TIMES,
+) {
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [customer, setCustomer] = useState<CustomerFormData>(initialCustomer)
   const [address, setAddress] = useState<AddressFormData>(initialAddress)
@@ -124,7 +128,7 @@ export function useCheckout(cartItems: CartItem[], closureRules: DeliveryClosure
       toast.error('Não entregamos aos domingos, escolha outra data')
       return false
     }
-    if (!DELIVERY_TIME_OPTIONS.includes(delivery.time)) {
+    if (!timeOptions.includes(delivery.time)) {
       toast.error('Selecione um horário de entrega')
       return false
     }
